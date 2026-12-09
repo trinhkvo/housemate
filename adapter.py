@@ -258,7 +258,8 @@ class HousemateAdapter(BasePlatformAdapter):
         turn_timeout = self.cfg.turn_timeout_s
         if "turn_timeout_s" not in config.extra:
             turn_timeout = max(turn_timeout, _hermes_approval_timeout() + TURN_TIMEOUT_MARGIN_S)
-        self.router = SessionRouter(self.cfg.conversation, turn_timeout_s=turn_timeout)
+        self.router = SessionRouter(self.cfg.conversation, turn_timeout_s=turn_timeout,
+                                    session_idle_s=self.cfg.session_idle_s)
         self._dispatching: set[str] = set()  # chats whose next question waits for Hermes to go idle
         self.arbiter = WakeArbiter()
         # What the Desktop Rooms page shows; every change pokes the feed (plugin event to Desktop).
@@ -286,6 +287,7 @@ class HousemateAdapter(BasePlatformAdapter):
         self._captions: dict[str, deque] = {}
         self._prompts: dict[str, _Prompt] = {}
         self._discards: OrderedDict[str, str | None] = OrderedDict()  # our /discard message ids -> room
+        self._resets: OrderedDict[str, str | None] = OrderedDict()  # our /new message ids -> room
         self._idle_timers: dict[str, asyncio.TimerHandle] = {}
         self._intercom: dict[str, tuple[str, float]] = {}  # device -> (target room, until): next utterance plays there
         self._states: dict[str, str] = {}  # last state asked of each device
@@ -413,6 +415,8 @@ class HousemateAdapter(BasePlatformAdapter):
         from .core.timers import TimerService
 
         self.store, self.registry, self.hub = store, registry, hub
+        if self.cfg.session_idle_s > 0:
+            self._seed_episodes(store)
         if self._loop is None:
             self._loop = asyncio.get_running_loop()
         hub.on_audio(self._on_audio)
@@ -698,6 +702,13 @@ class HousemateAdapter(BasePlatformAdapter):
         if hold is not None:
             self._on_held_utterance(hold, device_id, room, utt, item)
             return
+        if self.router.session_expired(chat_id):
+            # A new episode: open a fresh Hermes conversation first, exactly as if someone typed
+            # /new in the chat, then speak into it. The banner is captioned, never said.
+            self._spawn(self._send_reset(chat_id, room))
+        self.router.note_utterance(chat_id)
+        if self.store is not None:
+            self.store.set_chat_activity(chat_id, time.time())
         self._submit(chat_id, item)
 
     def _submit(self, chat_id: str, item: _Utterance) -> None:
@@ -1018,6 +1029,45 @@ class HousemateAdapter(BasePlatformAdapter):
             return False
         return True
 
+    async def _send_reset(self, chat_id: str, room: str | None) -> bool:
+        """The in-chat ``/new`` that opens a room's next episode: same chat key, next Hermes
+        generation (Hermes' own reset funnel, as when a person types /new). False when it could
+        not be handed over — the utterance then proceeds into the old conversation."""
+        if chat_id == SIDE_CHAT:
+            return False
+        device_id = self._any_paired_device()
+        if device_id is None:
+            log.warning("housemate: no paired device to start a fresh episode on %s", chat_id)
+            return False
+        message_id = "hm-reset-" + uuid.uuid4().hex[:12]
+        self._resets[message_id] = room
+        while len(self._resets) > 16:
+            self._resets.popitem(last=False)
+        chat_name = "Household" if chat_id == HOUSEHOLD_CHAT else (_safe_label(self._room_name(chat_id)) or "room")
+        source = self.build_source(chat_id=chat_id, chat_name=chat_name, chat_type="dm", user_id=device_id,
+                                   user_name=_safe_label(self._room_name(room)) if room else "Housemate")
+        try:
+            await self.handle_message(MessageEvent(text="/new", message_type=MessageType.TEXT,
+                                                   source=source, message_id=message_id))
+            log.info("housemate: starting a fresh conversation for %s", chat_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("housemate: starting a fresh episode on %s failed", chat_id)
+            self._resets.pop(message_id, None)
+            return False
+        return True
+
+    def _seed_episodes(self, store: Any) -> None:
+        """After a hub restart the router's episode clock is blank; the store's wall-clock marks
+        decide whether each chat's first utterance opens a fresh conversation."""
+        now = time.time()
+        for chat_id, last_at in store.all_chat_activity().items():
+            if self.router.session_idle_s > 0 and now - float(last_at) >= self.router.session_idle_s:
+                self.router.note_utterance(chat_id, at=self.router._clock() - self.router.session_idle_s)
+            else:
+                self.router.note_utterance(chat_id, at=self.router._clock())
+
     def _any_paired_device(self) -> str | None:
         try:
             return next((d.device_id for d in self.store.list_devices() if d.paired), None)
@@ -1234,6 +1284,13 @@ class HousemateAdapter(BasePlatformAdapter):
         if reply_to is not None and reply_to in self._discards:
             # Hermes's reply to our /discard ("Discarded 1 lost turn(s)…"): shown, never spoken.
             room = self._discards.pop(reply_to)
+            if room:
+                await self._caption_room(room, "status", _plain(text))
+            return
+        if reply_to is not None and reply_to in self._resets:
+            # Hermes's banner for the episode rotation we asked for ("✨ New session…"):
+            # shown in the room, never spoken over the quiet we are about to break.
+            room = self._resets.pop(reply_to)
             if room:
                 await self._caption_room(room, "status", _plain(text))
             return

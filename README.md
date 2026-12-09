@@ -168,6 +168,7 @@ Keys go under `platforms.housemate` in Hermes's `config.yaml`. A bad value is lo
 | `followup_s` | `6` | Seconds after an answer during which you can speak without the wake word (0 turns it off). |
 | `answer_window_s` | `10` | Seconds to answer an approval or a question without the wake word. |
 | `turn_timeout_s` | Hermes's approval timeout + 60 s, at least 360 | Safety net for a household turn that never finishes. A turn waiting on a prompt is never timed out. |
+| `session_idle_minutes` | `0` (never rotate) | After this much silence a room's next question opens a fresh Hermes conversation (the gateway's own `/new`, same chat, next generation). Long-lived voice chats stop dragging last week's context into today's answer. The banner is captioned on the device, never spoken. |
 | `prewarm` | `true` | Warm up Hermes's STT and TTS at start, so the first question is not slow. |
 | `speak_replies` | `true` | Speak replies on this platform. `false` shows captions only. |
 

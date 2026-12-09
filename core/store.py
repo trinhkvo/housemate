@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS rooms (
     name          TEXT NOT NULL,
     earshot_group TEXT
 );
+CREATE TABLE IF NOT EXISTS chat_activity (
+    chat_id TEXT PRIMARY KEY,
+    last_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS timers (
     id         TEXT PRIMARY KEY,
     room       TEXT NOT NULL,
@@ -250,6 +254,28 @@ class HousemateStore:
             slug = self._ensure_room(room).slug
             value = group.strip() if isinstance(group, str) and group.strip() else None
             self._conn.execute("UPDATE rooms SET earshot_group = ? WHERE slug = ?", (value, slug))
+
+    # --- conversation episodes ---------------------------------------------------------
+
+    def set_chat_activity(self, chat_id: str, last_at: float) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO chat_activity (chat_id, last_at) VALUES (?, ?)"
+                " ON CONFLICT(chat_id) DO UPDATE SET last_at = excluded.last_at",
+                (chat_id, float(last_at)),
+            )
+
+    def get_chat_activity(self, chat_id: str) -> float | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT last_at FROM chat_activity WHERE chat_id = ?", (chat_id,)
+            ).fetchone()
+            return float(row[0]) if row is not None else None
+
+    def all_chat_activity(self) -> dict[str, float]:
+        with self._lock:
+            return {str(chat): float(at) for chat, at in
+                    self._conn.execute("SELECT chat_id, last_at FROM chat_activity")}
 
     # --- timers --------------------------------------------------------------------
 

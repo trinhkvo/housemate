@@ -80,6 +80,9 @@ class HousemateConfig:
     # Safety net: a household turn never blocks the queue longer. Above Hermes's default 5-minute
     # approval timeout (the adapter raises it to the configured one); a turn waiting on a prompt is held.
     turn_timeout_s: float = 360.0
+    # An episode of talking is one Hermes conversation: after this much silence the room's next
+    # utterance starts a fresh one (the gateway's own /new under the same chat). 0 = never rotate.
+    session_idle_s: float = 0.0
     end_silence_ms: int = 700  # this much silence ends an utterance
     prewarm: bool = True  # load Hermes's speech-to-text model at start-up, not on the first question
     rooms: tuple[str, ...] = ("Kitchen", "Office")
@@ -140,6 +143,12 @@ class HousemateConfig:
                 changes["end_silence_ms"] = int(number)
             else:
                 bad("end_silence_ms", "must be a number from 300 to 2000")
+        if "session_idle_minutes" in extra:
+            number = _number(extra["session_idle_minutes"], 0, 8760)  # up to half a year of patience
+            if number is not None:
+                changes["session_idle_s"] = number * 60.0
+            else:
+                bad("session_idle_minutes", "must be a number of minutes from 0 to 8760")
         for key in ("tls", "speak_replies", "prewarm"):
             if key in extra:
                 flag = _flag(extra[key])

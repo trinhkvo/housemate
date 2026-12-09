@@ -67,6 +67,7 @@ class SessionRouter:
         queue_ttl_s: float = 300.0,
         max_queue: int = 5,
         history: int = 64,
+        session_idle_s: float = 0.0,
     ) -> None:
         if mode not in _MODES:
             raise ValueError(f"conversation mode must be one of {', '.join(_MODES)}, not {mode!r}")
@@ -76,6 +77,8 @@ class SessionRouter:
         self.queue_ttl_s = float(queue_ttl_s)
         self.max_queue = max(1, int(max_queue))
         self._history = max(4, int(history))
+        self.session_idle_s = max(0.0, float(session_idle_s))
+        self._seen: dict[str, float] = {}  # chat id -> when its episode last spoke (0 = never noted)
         self._active: dict[str, Turn] = {}
         self._last: dict[str, Turn] = {}
         self._turns: OrderedDict[str, Turn] = OrderedDict()  # message id -> turn (recent)
@@ -90,6 +93,27 @@ class SessionRouter:
         if self.mode == "household":
             return HOUSEHOLD_CHAT
         return slugify(room)
+
+    # --- conversation episodes -------------------------------------------------------------------
+
+    def note_utterance(self, chat_id: str, at: float | None = None) -> None:
+        """The chat spoke: its episode stays open. ``at`` lets a restart re-seed from wall clock."""
+        self._seen[chat_id] = self._clock() if at is None else at
+
+    def session_expired(self, chat_id: str) -> bool:
+        """True when the chat's next utterance should open a fresh Hermes conversation.
+
+        A chat with no record has no known episode (an upgrade over a long-lived session, or a
+        brand-new chat) and rotates once; a running turn never rotates mid-flight.
+        """
+        if self.session_idle_s <= 0.0:
+            return False
+        if chat_id in self._active:
+            return False
+        seen = self._seen.get(chat_id)
+        if seen is None:
+            return True
+        return self._clock() - seen >= self.session_idle_s
 
     def begin_turn(self, chat_id: str, room: str, message_id: str, device_id: str | None = None) -> Turn:
         turn = Turn(chat_id, slugify(room), message_id, device_id, self._clock(), clock=self._clock)
