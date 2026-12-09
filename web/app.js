@@ -416,6 +416,8 @@ let bodyCls = '';
 function enterState(st, now) {
   const prev = S.state;
   S.state = st; S.enteredAt = now; S.key++;
+  // mirror state to a host page embedding us (wall overlay badge); harmless elsewhere
+  if (window.parent !== window) { try { window.parent.postMessage({ housemate: 'state', state: st }, '*'); } catch (e) {} }
   if (st === 'listening' || st === 'followup') S.turnAt = now;
   const cls = 's-' + st;
   if (cls !== bodyCls) { if (bodyCls) root.classList.remove(bodyCls); root.classList.add(cls); bodyCls = cls; }
