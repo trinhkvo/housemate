@@ -206,6 +206,10 @@ function onHubState(state, now) {
   if (state !== 'ringing') H.stopUntil = 0;
   if (state === 'idle' && H.intercomTo && now - H.intercomAt > 1500) H.intercomTo = '';
   if (state !== 'idle') activity(now);
+  // Mirror live state to the host page from the socket itself: with the wall's overlay closed the
+  // iframe is display:none, the rAF loop (and enterState) stays frozen, and the tile badge would
+  // otherwise only refresh when the room is opened again.
+  if (document.hidden) mirrorState(visualState(now));
 }
 
 const slugOf = (name) => String(name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -413,11 +417,19 @@ function visualState(now) {
 }
 
 let bodyCls = '';
+// Mirror state to a host page embedding us (the wall's tile badge); harmless elsewhere. Driven by
+// both enterState (visible) and the hub socket (while the overlay is closed and the frame loop is
+// stopped), deduped so the two drivers never double-post.
+let mirrored = '';
+function mirrorState(st) {
+  if (window.parent === window || st === mirrored) return;
+  mirrored = st;
+  try { window.parent.postMessage({ housemate: 'state', state: st }, '*'); } catch (e) {}
+}
 function enterState(st, now) {
   const prev = S.state;
   S.state = st; S.enteredAt = now; S.key++;
-  // mirror state to a host page embedding us (wall overlay badge); harmless elsewhere
-  if (window.parent !== window) { try { window.parent.postMessage({ housemate: 'state', state: st }, '*'); } catch (e) {} }
+  mirrorState(st);
   if (st === 'listening' || st === 'followup') S.turnAt = now;
   const cls = 's-' + st;
   if (cls !== bodyCls) { if (bodyCls) root.classList.remove(bodyCls); root.classList.add(cls); bodyCls = cls; }
