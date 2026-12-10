@@ -185,6 +185,57 @@ async def test_utterance_persists_activity(kit):
     assert kit.store.get_chat_activity("office") is not None
 
 
+CONFIRM_GATE_TEXT = (
+    "\u26a0\ufe0f **Confirm /new**\n\nThis starts a fresh session and discards the current conversation "
+    "history.\n\nChoose:\n\u2022 **Approve Once** \u2014 proceed this time only\n\u2022 **Always Approve** "
+    "\u2014 proceed and silence this prompt permanently\n\u2022 **Cancel** \u2014 keep current "
+    "conversation\n\n_Text fallback: reply `/approve`, `/always`, or `/cancel`._"
+)
+
+
+def approvals(kit):
+    return [e for e in kit.events if getattr(e, "text", "") == "/approve"]
+
+
+async def test_confirm_gate_on_our_reset_is_answered_once(kit):
+    # The gateway gates a destructive /new behind a confirm the voice room can neither render
+    # buttons for nor hear (the banner rail never speaks): the adapter asked, so it answers once.
+    kit.adapter._on_utterance("dev-office", utterance(), "wake")
+    await kit.settle()
+    reset = resets(kit)[0]
+    await kit.adapter.send("office", CONFIRM_GATE_TEXT, reply_to=reset.message_id)
+    await kit.settle()
+    assert len(approvals(kit)) == 1
+    assert approvals(kit)[0].source.user_id == reset.source.user_id  # the same actor answers
+    assert kit.hub.pcm("dev-office") == b""  # the confirm prompt is never spoken
+    assert reset.message_id not in kit.adapter._resets  # the gate reply consumed its entry
+
+
+async def test_banner_after_the_confirm_is_still_captioned(kit):
+    kit.adapter._on_utterance("dev-office", utterance(), "wake")
+    await kit.settle()
+    reset = resets(kit)[0]
+    await kit.adapter.send("office", CONFIRM_GATE_TEXT, reply_to=reset.message_id)
+    await kit.settle()
+    approve = approvals(kit)[0]
+    await kit.adapter.send("office", "\u2728 Session reset! Starting fresh.", reply_to=approve.message_id)
+    captions = kit.hub.controls("dev-office", "caption")
+    assert any("\u2728" in c.get("text", "") for c in captions)
+    assert kit.hub.pcm("dev-office") == b""
+
+
+async def test_unconfirmation_reply_is_answered_exactly_once(kit):
+    kit.adapter._on_utterance("dev-office", utterance(), "wake")
+    await kit.settle()
+    reset = resets(kit)[0]
+    await kit.adapter.send("office", CONFIRM_GATE_TEXT, reply_to=reset.message_id)
+    await kit.settle()
+    # The same gate text arriving twice (a resend) must not open a second approval.
+    await kit.adapter.send("office", CONFIRM_GATE_TEXT, reply_to=reset.message_id)
+    await kit.settle()
+    assert len(approvals(kit)) == 1
+
+
 async def test_seed_after_restart_decides_from_wall_clock(tmp_path):
     conn = sqlite3.connect(":memory:", check_same_thread=False)
     store = HousemateStore(conn)

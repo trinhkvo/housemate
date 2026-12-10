@@ -287,7 +287,7 @@ class HousemateAdapter(BasePlatformAdapter):
         self._captions: dict[str, deque] = {}
         self._prompts: dict[str, _Prompt] = {}
         self._discards: OrderedDict[str, str | None] = OrderedDict()  # our /discard message ids -> room
-        self._resets: OrderedDict[str, str | None] = OrderedDict()  # our /new message ids -> room
+        self._resets: OrderedDict[str, tuple[str | None, str | None]] = OrderedDict()  # our /new message ids -> (room, device)
         self._idle_timers: dict[str, asyncio.TimerHandle] = {}
         self._intercom: dict[str, tuple[str, float]] = {}  # device -> (target room, until): next utterance plays there
         self._states: dict[str, str] = {}  # last state asked of each device
@@ -1040,7 +1040,7 @@ class HousemateAdapter(BasePlatformAdapter):
             log.warning("housemate: no paired device to start a fresh episode on %s", chat_id)
             return False
         message_id = "hm-reset-" + uuid.uuid4().hex[:12]
-        self._resets[message_id] = room
+        self._resets[message_id] = (room, device_id)
         while len(self._resets) > 16:
             self._resets.popitem(last=False)
         chat_name = "Household" if chat_id == HOUSEHOLD_CHAT else (_safe_label(self._room_name(chat_id)) or "room")
@@ -1054,6 +1054,34 @@ class HousemateAdapter(BasePlatformAdapter):
             raise
         except Exception:
             log.exception("housemate: starting a fresh episode on %s failed", chat_id)
+            self._resets.pop(message_id, None)
+            return False
+        return True
+
+    async def _answer_reset_confirm(self, chat_id: str, room: str | None, device_id: str | None) -> bool:
+        """Answer the gateway's destructive-``/new`` confirm for an episode rotation we asked for.
+
+        A voice room cannot press the confirm's buttons, the buttonless text fallback dies on the
+        never-spoken banner rail, and the only requester of this reset is this adapter — so the
+        answer is ours to give: ``/approve`` once, from the same device actor that sent the /new.
+        """
+        if chat_id == SIDE_CHAT or device_id is None:
+            return False
+        message_id = "hm-confirm-" + uuid.uuid4().hex[:12]
+        self._resets[message_id] = (room, device_id)  # the real ✨ banner arrives keyed to this reply
+        while len(self._resets) > 16:
+            self._resets.popitem(last=False)
+        chat_name = "Household" if chat_id == HOUSEHOLD_CHAT else (_safe_label(self._room_name(chat_id)) or "room")
+        source = self.build_source(chat_id=chat_id, chat_name=chat_name, chat_type="dm", user_id=device_id,
+                                   user_name=_safe_label(self._room_name(room)) if room else "Housemate")
+        try:
+            await self.handle_message(MessageEvent(text="/approve", message_type=MessageType.TEXT,
+                                                   source=source, message_id=message_id))
+            log.info("housemate: answered the confirm gate on the fresh conversation for %s", chat_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("housemate: answering the confirm gate for %s failed", chat_id)
             self._resets.pop(message_id, None)
             return False
         return True
@@ -1288,9 +1316,15 @@ class HousemateAdapter(BasePlatformAdapter):
                 await self._caption_room(room, "status", _plain(text))
             return
         if reply_to is not None and reply_to in self._resets:
+            room, device_id = self._resets.pop(reply_to)
+            if text.lstrip().startswith("\u26a0\ufe0f **Confirm /new**"):
+                # The gateway's destructive-command gate caught our rotation /new: its buttons do
+                # not exist here and this buttonless prompt would die silently on the banner rail.
+                # We asked for the reset, so we answer its confirm once; the ✨ banner follows.
+                self._spawn(self._answer_reset_confirm(chat_id, room, device_id))
+                return
             # Hermes's banner for the episode rotation we asked for ("✨ New session…"):
             # shown in the room, never spoken over the quiet we are about to break.
-            room = self._resets.pop(reply_to)
             if room:
                 await self._caption_room(room, "status", _plain(text))
             return
