@@ -154,6 +154,7 @@ function onControl(text) {
       updateDoor();
       if (muted) send({ type: 'mute', on: true });
       route();
+      autoArm(); // a wall room that already holds the microphone never needs the tap again
       break;
     case 'state':
       if (m.room) setRoom(m.room, m.room_name || '');
@@ -361,7 +362,17 @@ async function startAudio() {
     return false;
   }
   try {
-    await resumed;
+    // A page that arms itself with no gesture (wall auto-arm) can be held by the autoplay
+    // policy: resume() then never settles and the context stays suspended. A suspended
+    // context renders no frames, so the wake word could never fire - and we refuse to keep
+    // the record indicator lit for a device that cannot work. Hand the microphone back and
+    // let the Tap-to-start screen ask for the one tap the browser demands.
+    await Promise.race([resumed, new Promise((ok) => setTimeout(ok, 1500))]);
+    if (A.ctx.state !== 'running') {
+      A.stream.getTracks().forEach((t) => t.stop());
+      A.stream = null;
+      return false;
+    }
     await A.ctx.audioWorklet.addModule('mic-worklet.js');
     A.node = new AudioWorkletNode(A.ctx, 'pcm16k', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' });
     A.node.port.onmessage = (e) => onMicFrame(e.data);
@@ -652,12 +663,33 @@ el.start.addEventListener('click', async () => {
   if (ok) { ui.showScreen('face'); start(); }
 });
 
+// ---------- always-on wall rooms ----------
+// Embedded in a host page (the wall) with the microphone already granted once by this
+// household, the satellite arms itself: no popup, no "Tap to start", ever - including
+// right after the wall reloads its page. Standalone use keeps the explicit visible tap.
+// If the autoplay policy holds the context suspended, startAudio hands the microphone
+// back (indicator off) and the Tap-to-start screen waits for the browser's one tap.
+let autoBusy = false;
+async function autoArm() {
+  if (autoBusy || window.parent === window || A.started) return;
+  if (!H.name || !H.trusted || !H.room || H.parked || H.deniedUntil > Date.now() || muted) return;
+  if (!navigator.permissions || !navigator.permissions.query) return;
+  autoBusy = true;
+  try {
+    const p = await navigator.permissions.query({ name: 'microphone' });
+    if (p.state !== 'granted' || A.started) return;
+    if (await startAudio()) { ui.showScreen('face'); start(); }
+  } catch (_) { /* whatever auto-arm could not do, the Tap-to-start screen still covers */ }
+  finally { autoBusy = false; }
+}
+
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { loop(false); holdEnd(); return; }
   if (A.ctx && A.started) A.ctx.resume().catch(() => {});
   if (A.started) wakeLock();
   if (!H.ws && H.name && !H.parked) { H.attempt = 0; connect(); }
   if (ui.currentScreen() === 'face') loop(true);
+  if (!A.started && H.trusted && H.room) autoArm(); // the tablet slept and the track died: arm again
 });
 addEventListener('online', () => { if (!H.ws && H.name && !H.parked) { H.attempt = 0; connect(); } });
 addEventListener('resize', () => { face.resize(); capKey = ''; });
