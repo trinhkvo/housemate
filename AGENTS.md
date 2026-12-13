@@ -57,14 +57,32 @@ core changes (pattern copied from the plugin's own `/discard`).
 - Tests: `tests/test_session_idle.py` (17) in the dev venv:
   `.venv/bin/python -m pytest -m "not slow"`.
 
-### Wall live-indicator patch
+### Wall live tile, wake chime, auto-arm (`web/app.js`)
 
-The wall's Housemate tile shows live state via postMessage sent from the plugin's
-`web/app.js` `enterState()`. ⚠ If this patch exists only in the runtime copy
-(`~/.hermes/plugins/housemate/web/app.js`) and not on `custom`, port it here and
-re-pin — then re-run `design-demos/audit-hm-live.mjs` after every plugin update
-until it is safely in the fork. Wall side only accepts messages from origin
-`https://house.tnzenith.com`.
+The wall's Housemate tile follows the satellite live via postMessage; a new wake-word
+turn acknowledges with the local chime (`onHubState` → `playChime('wake')`; follow-up
+window and tap-to-talk stay silent). The mirror has two drivers: `enterState()` while
+the overlay is visible, and the hub socket in `onHubState` while it is closed. The
+socket driver must NOT be gated on `document.hidden`: modern Chromium keeps it **false**
+on a `display:none` iframe while freezing its rAF loop, so the old gate (e9c4a4a) made
+the mirror a silent no-op there; only the Chrome 81 kiosk reported hidden=true.
+`mirrorState()` is deduped, so posting unconditionally is safe.
+
+Auto-arm (`custom@d12d5b5`): embedded (`window.parent !== window`) + mic permission
+already granted → the satellite calls `startAudio()` itself after `paired` (and on
+visibility when the tablet slept and the track died): no popup, no "Tap to start",
+even right after the wall reloads its page. Chrome's autoplay policy, not
+getUserMedia, is the real gate; when a fresh context is held suspended, `startAudio`
+races `resume()`, then **stops the mic tracks and falls back to Tap-to-start** - never
+a stuck record indicator. Standalone use keeps the explicit visible tap.
+
+Regression check: `.venv/bin/python tests/web/fake_hub.py &` then
+`node tests/web/hidden_mirror.mjs` - two autoplay worlds (A unlocked: zero-tap
+auto-arm; B gated: mic handed back, tap recovers), both asserting the live mirror and
+wake-chime/follow-up-silent while the popup never opens. (Playwright pitfall: grant
+the mic context-wide; an origin-scoped grant never reaches the cross-origin iframe.)
+The wall-side handler is covered by the wall repo's `design-demos/audit-hm-live.mjs`.
+Wall side only accepts messages from origin `https://house.tnzenith.com`.
 
 ## STT note (config-level, affects every answer)
 
