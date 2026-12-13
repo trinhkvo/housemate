@@ -1,0 +1,22 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>wall-like parent</title>
+<style>
+#hmov{position:fixed;left:0;top:0;right:0;bottom:0;display:none;z-index:60}
+#hmov.on{display:block}
+#hmif{width:100%;height:100%;border:0;display:block}
+</style></head>
+<body>
+<div id="badge">none</div>
+<div id="hmov"><iframe id="hmif" src="https://127.0.0.1:18443/" allow="microphone; autoplay"></iframe></div>
+<script>
+window.__msgs = [];
+window.addEventListener('message', function (e) {
+  var d = e.data;
+  if (d && d.housemate === 'state') {
+    window.__msgs.push({ state: d.state, origin: e.origin, t: Date.now() });
+    document.getElementById('badge').textContent = d.state;
+  }
+});
+// mount hidden from load, like the wall's warm-iframe logic
+</script>
+</body></html>

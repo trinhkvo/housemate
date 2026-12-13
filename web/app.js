@@ -206,10 +206,16 @@ function onHubState(state, now) {
   if (state !== 'ringing') H.stopUntil = 0;
   if (state === 'idle' && H.intercomTo && now - H.intercomAt > 1500) H.intercomTo = '';
   if (state !== 'idle') activity(now);
+  // Wake-word turn: acknowledge out loud the way a smart speaker does — the turn is a new one
+  // (not the follow-up window, not tap-to-talk) and this device is the one that heard it.
+  if (state === 'listening' && prev !== 'listening' && !H.followup && !held && A.started && !muted) playChime('wake');
   // Mirror live state to the host page from the socket itself: with the wall's overlay closed the
   // iframe is display:none, the rAF loop (and enterState) stays frozen, and the tile badge would
-  // otherwise only refresh when the room is opened again.
-  if (document.hidden) mirrorState(visualState(now));
+  // otherwise only refresh when the room is opened again. Do NOT gate this on document.hidden —
+  // modern Chromium keeps document.hidden false on a display:none iframe whose rAF is frozen,
+  // so the old gate silently skipped the mirror there. mirrorState is deduped, so the visible
+  // driver (enterState) and this one never double-post the same state.
+  mirrorState(visualState(now));
 }
 
 const slugOf = (name) => String(name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
