@@ -17,6 +17,11 @@ window.addEventListener('message', function (e) {
     document.getElementById('badge').textContent = d.state;
   }
 });
+// like the real wall: a visible page pings the hidden iframe, whose own timers starve there
+setInterval(function () {
+  var f = document.getElementById('hmif');
+  if (f && f.contentWindow) { try { f.contentWindow.postMessage({ housemate: 'check' }, '*'); } catch (e) {} }
+}, 10000);
 // mount hidden from load, like the wall's warm-iframe logic
 </script>
 </body></html>

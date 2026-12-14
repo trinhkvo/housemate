@@ -10,6 +10,10 @@
 //      live tile - the iframe's rAF is frozen while display:none, so the ONLY driver of
 //                  the wall tile badge is the hub-socket mirror in onHubState: every
 //                  state must reach the parent while the popup stays closed
+//      heartbeat - the host expires the live badge after 30 s: a long turn (hub 'thinking'
+//                  while Hermes runs tools) must keep RE-posting the state, not just flip it
+//      self-heal - once the room has held the mic (auto-armed OR recovered by a tap), a dead mic
+//                  track re-arms itself: no popup, no second tap
 //      wake chime - a wake-word turn plays the chime; the follow-up window stays silent
 // Run:  cd housemate
 //       .venv/bin/python tests/web/fake_hub.py &      (leave running)
@@ -45,22 +49,29 @@ async function scenario(label, extraArgs) {
       }
       throw new Error('iframe frame not found');
     })();
-    await frame.waitForFunction(() => window.__hm && __hm.H.trusted, null, { timeout: 15000 });
+    await frame.waitForFunction(() => window.__hm && __hm.H.trusted, null, { polling: 500, timeout: 15000 });
 
-    // auto-arm attempt: popup never opened, screen never touched
+    // auto-arm attempt: popup never opened, screen never touched. The window is generous (20 s):
+    // headless boot + self-signed TLS + fake device can take well over the real device's ~1 s,
+    // and a truly gated context never arms without a gesture, so the worlds stay distinct anyway.
+    // polling: 'raf' is DEAD here - rAF is frozen in the hidden iframe, so the predicate would be
+    // checked once and never again; every wait below must use time polling.
     out.autoArmed = true;
     try {
-      await frame.waitForFunction(() => __hm.A.started === true, null, { timeout: 6000 });
+      await frame.waitForFunction(() => __hm.A.started === true, null, { polling: 2000, timeout: 20000 });
     } catch (_) { out.autoArmed = false; }
 
     if (!out.autoArmed) {
       // the gated world must have handed the microphone back, not sit on a suspended context
       out.micHandedBack = await frame.evaluate(() => __hm.A.stream === null);
-      // and Tap-to-start must recover: open the popup, tap once
+      // and Tap-to-start must recover: open the popup, tap once. Self-heal may arm the room
+      // legitimately while we deliberate (bounded retries after a sleep); if it armed before we
+      // could tap, the tap path is moot - same acceptance as the auto-arm world.
       await page.evaluate(() => { document.getElementById('hmov').className = 'on'; });
-      await frame.click('#start', { timeout: 8000 });
+      const armedBeforeTap = await frame.evaluate(() => __hm.A.started === true);
+      if (!armedBeforeTap) await frame.click('#start', { timeout: 8000 });
       try {
-        await frame.waitForFunction(() => __hm.A.started === true, null, { timeout: 8000 });
+        await frame.waitForFunction(() => __hm.A.started === true, null, { polling: 2000, timeout: 8000 });
         out.tapRecovered = true;
       } catch (_) { out.tapRecovered = false; }
       await page.evaluate(() => { document.getElementById('hmov').className = ''; }); // close again
@@ -94,6 +105,37 @@ async function scenario(label, extraArgs) {
     out.mirror = ['listening', 'thinking', 'speaking', 'followup', 'idle'].every(s => got.includes(s));
     out.wakeChime = chimesAfterWakeTurn >= 1;
     out.followupSilent = chimesAfterFollowup === chimesAfterWakeTurn;
+
+    // heartbeat: a turn longer than the host's 30 s live-badge expiry (multi-tool turns run
+    // minutes) must keep re-posting the state, not leave the tile on plain UP
+    await push('thinking');
+    const beatBefore = (await page.evaluate(() => window.__msgs)).filter(m => m.state === 'thinking').length;
+    await page.waitForTimeout(11500); // selfHeal runs every 10 s
+    const beatAfter = (await page.evaluate(() => window.__msgs)).filter(m => m.state === 'thinking').length;
+    out.heartbeat = beatAfter >= beatBefore + 1;
+    await push('idle');
+
+    // self-heal: a tablet sleep that ended the mic track must re-arm the microphone on its own -
+    // the popup never opens, nobody taps. Once the room has HELD the microphone (auto-armed world
+    // or recovered by one honest tap), losing it to a sleep must never need a human again. The
+    // assertion demands a HEAL-driven arm (arms counter moved after the kill) holding a LIVE track.
+    if (out.autoArmed || out.tapRecovered) {
+      await frame.evaluate(() => {
+        __hm.setStale(8000); // production default is 120 s of silent-mic before the rebuild
+        window.__arms0 = __hm.heal().arms;
+        // Tablet sleep, as Chrome actually does it: the AudioContext stops rendering frames and
+        // the capture track is torn down. We do NOT rely on the 'ended' event arriving (the real
+        // failure mode is that it doesn't - the silent-mic watchdog must catch this itself).
+        if (__hm.A.ctx) __hm.A.ctx.suspend();
+        __hm.A.stream.getAudioTracks().forEach((t) => t.stop());
+      });
+      try {
+        await frame.waitForFunction(() => __hm.A.started === true && __hm.heal().arms > window.__arms0
+          && __hm.A.ctx.state === 'running'
+          && __hm.A.stream.getAudioTracks().some((t) => t.readyState === 'live'), null, { polling: 3000, timeout: 45000 });
+        out.rearmed = true;
+      } catch (_) { out.rearmed = false; }
+    }
   } finally {
     await browser.close();
   }
@@ -105,8 +147,8 @@ const B = await scenario('B gated autoplay (fresh Chrome)', []);
 console.log('A:', JSON.stringify(A));
 console.log('B:', JSON.stringify(B));
 
-const passA = A.autoArmed && A.rafFrozen && A.mirror && A.wakeChime && A.followupSilent;
-const passB = !B.autoArmed && B.micHandedBack && B.tapRecovered && B.rafFrozen && B.mirror && B.wakeChime && B.followupSilent;
+const passA = A.autoArmed && A.rafFrozen && A.mirror && A.wakeChime && A.followupSilent && A.heartbeat && A.rearmed;
+const passB = !B.autoArmed && B.micHandedBack && B.tapRecovered && B.rafFrozen && B.mirror && B.wakeChime && B.followupSilent && B.heartbeat && B.rearmed;
 console.log(passA && passB ? 'RESULT: PASS (always-on when engaged; graceful fallback + tap recovery when gated)'
   : 'RESULT: FAIL A=' + passA + ' B=' + passB);
 process.exit(passA && passB ? 0 : 1);

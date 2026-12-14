@@ -69,7 +69,29 @@ the overlay is visible, and the hub socket in `onHubState` while it is closed. T
 socket driver must NOT be gated on `document.hidden`: modern Chromium keeps it **false**
 on a `display:none` iframe while freezing its rAF loop, so the old gate (e9c4a4a) made
 the mirror a silent no-op there; only the Chrome 81 kiosk reported hidden=true.
-`mirrorState()` is deduped, so posting unconditionally is safe.
+`mirrorState()` is deduped, so posting unconditionally is safe. Dedupe takes a `force`
+flag for the HEARTBEAT: while `H.hubState !== 'idle'` (a live turn) `selfHeal` re-posts
+`mirrorState(visualState(), true)` every 10 s, because the wall badge carries a 30 s TTL
+(`hmLiveUntil`) and a multi-tool-call turn runs 30 s - 12 min (observed `reply_text`
+121 s, gateway turns up to 704 s). Without the heartbeat the tile decays THINKING → UP
+while the model is still working. The wall pings the hidden iframe `{housemate:'check'}`
+every 15 s so the heartbeat does not depend on the hidden frame's (untrusted) own timers.
+
+Self-heal (10 s `setInterval` + the wall's `check` ping): resume a suspended AudioContext
+while armed; re-`autoArm()` when a room that has HELD the mic (`A.everArmed`) lost it
+(tablet sleep tears down track and context; the `ended` event may never arrive); rebuild
+the episode entirely when the armed idle mic has sent NO frames or only constant synthetic
+silence for `staleArmedMs` (default 120 s) on a live socket - the "tile UP, Hey Jarvis
+ignored" wedged state. `healTries` (max 6, reset on any gesture or fresh success) bounds
+fights with the autoplay policy; `A.everArmed` keeps a never-held mic on Tap-to-start
+(a heal-retry would itself unlock the policy; the household wants one honest tap there).
+`__hm.heal()` exposes `{tries, arms, busy}`, `__hm.setStale(ms)` shortens the window for tests.
+
+Follow-up window after a spoken answer is `platforms.housemate.followup_s` (config,
+default 6 s - raised to 15 for this household; 0-30, gateway restart to apply); the hub
+opens it (`_open_window` → listener `followup` + state `listening`) and idles it after
+`followup_s + 1` s, so the tile shows LISTENING for exactly the no-wake window.
+
 
 Auto-arm (`custom@d12d5b5`): embedded (`window.parent !== window`) + mic permission
 already granted → the satellite calls `startAudio()` itself after `paired` (and on
@@ -82,8 +104,13 @@ a stuck record indicator. Standalone use keeps the explicit visible tap.
 Regression check: `.venv/bin/python tests/web/fake_hub.py &` then
 `node tests/web/hidden_mirror.mjs` - two autoplay worlds (A unlocked: zero-tap
 auto-arm; B gated: mic handed back, tap recovers), both asserting the live mirror and
-wake-chime/follow-up-silent while the popup never opens. (Playwright pitfall: grant
-the mic context-wide; an origin-scoped grant never reaches the cross-origin iframe.)
+wake-chime/follow-up-silent while the popup never opens; a sleep-kill (ctx.suspend +
+track.stop, no `ended` assumed) must re-arm via the silent-mic watchdog (`rearmed`).
+(Playwright pitfalls: grant the mic context-wide — an origin-scoped grant never reaches
+the cross-origin iframe; and `waitForFunction` defaults to rAF polling, which is FROZEN
+in a hidden iframe — pass `polling: <ms>` or the predicate runs once and the wait always
+times out. Also: headless boot + fake device is slow — 20 s windows, and never assert on
+the `started` flag alone right after a kill: an in-flight `startAudio` can flip it.)
 The wall-side handler is covered by the wall repo's `design-demos/audit-hm-live.mjs`.
 Wall side only accepts messages from origin `https://house.tnzenith.com`.
 

@@ -43,7 +43,7 @@ const H = { // the hub and this device
   rooms: [], wake: store.get('wake') || '', conversation: store.get('conversation') || '', hubName: store.get('hub_name') || '',
   streamKind: '', streamEndedAt: -1e9, abortAt: -1e9, stopUntil: 0, intercomTo: '', intercomSlug: '', intercomAt: -1e9, pickReturn: '',
 };
-const A = { ctx: null, player: null, node: null, stream: null, chime: null, started: false, micRms: 0, lock: null, frames: 0, dropped: 0 };
+const A = { ctx: null, player: null, node: null, stream: null, chime: null, started: false, everArmed: false, micRms: 0, lock: null, frames: 0, dropped: 0 };
 const S = { state: '', lt: 0, lv: 0, ambient: false, to: '', promptShut: 0, blipAt: -1e9, key: 0, enteredAt: 0, turnAt: -1e9 };
 const CAP = { you: '', youAt: -1e9, say: '', sayAt: -1e9, label: '', notice: '', noticeAt: -1e9, words: 0 };
 const timers = [];
@@ -385,6 +385,7 @@ async function startAudio() {
   }
   for (const tr of A.stream.getAudioTracks()) tr.addEventListener('ended', () => { A.started = false; if (A.node) A.node.port.onmessage = null; route(); });
   A.started = true;
+  A.everArmed = true; // this room has held the microphone once: self-heal may take it back after a sleep
   wakeLock();
   return true;
 }
@@ -438,8 +439,8 @@ let bodyCls = '';
 // both enterState (visible) and the hub socket (while the overlay is closed and the frame loop is
 // stopped), deduped so the two drivers never double-post.
 let mirrored = '';
-function mirrorState(st) {
-  if (window.parent === window || st === mirrored) return;
+function mirrorState(st, force) {
+  if (window.parent === window || (!force && st === mirrored)) return;
   mirrored = st;
   try { window.parent.postMessage({ housemate: 'state', state: st }, '*'); } catch (e) {}
 }
@@ -633,6 +634,7 @@ el.rname.addEventListener('click', () => { if (H.trusted) { H.pickReturn = 'face
 
 document.addEventListener('pointerdown', (e) => {
   const now = performance.now();
+  healTries = 0; // a real gesture: the browser's one requirement is met, self-heal may try again
   activity(now);
   if (A.ctx && A.ctx.state !== 'running' && A.started) A.ctx.resume().catch(() => {});
   if (S.state === 'ringing' && ui.currentScreen() === 'face' && !e.target.closest('.ctl')) {
@@ -682,6 +684,55 @@ async function autoArm() {
   } catch (_) { /* whatever auto-arm could not do, the Tap-to-start screen still covers */ }
   finally { autoBusy = false; }
 }
+
+// Self-heal for a room the host page keeps mounted HIDDEN: a display:none iframe never fires
+// visibilitychange and its rAF stays frozen, so none of the visibility-driven recoveries run
+// there - while a tablet sleeps it can suspend the AudioContext, end the microphone track (the
+// 'ended' listener sets A.started = false) and drop the hub socket. Timers still fire on a hidden
+// frame, and the wall pings this iframe ({housemate:'check'}) from its own visible clock, so the
+// same check runs without anyone opening the popup. It only RE-arms a room that has held the
+// microphone once: a brand-new browser under the autoplay policy is left to Tap-to-start (a retry
+// would itself unlock the policy, and the household wants the one honest tap there, not a fight).
+// The last line is the wall badge's heartbeat: a live tile expires on the host side unless a live
+// episode keeps re-posting.
+let healTries = 0, healArms = 0, lastFrame = 0, lastRms = -1, staleSince = 0, staleArmedMs = 120000;
+window.__hm.heal = () => ({ tries: healTries, arms: healArms, busy: autoBusy }); // dev-tools/debug surface only
+window.__hm.setStale = (ms) => { staleArmedMs = ms; }; // test hook: shorten the silent-mic window
+function selfHeal() {
+  if (!H.name || H.parked) return;
+  if (A.started) {
+    // A stopped track should fire 'ended', but a suspended context or a wedged capture pipeline
+    // stays silent with no event at all - and the hub socket can look OPEN while the tablet's
+    // up-path is dead (the exact "tile says Listening / UP, wake word never lands" state). If an
+    // armed, idle episode on a live socket sends no microphone frame for two minutes, tear it
+    // down through the same path 'ended' uses; the re-arm branch below rebuilds it. Muted rooms
+    // legitimately send nothing; away/parked episodes have no socket and are skipped too.
+    const now = performance.now();
+    const liveSocket = H.ws && H.ws.readyState === 1;
+    // Alive = the counter moved AND the last frame carried a different level. A wedged pipeline
+    // that emits constant synthetic silence every 20 ms is a dead microphone wearing live frames;
+    // a real one always varies (and sends nothing when suspended).
+    const alive = A.frames !== lastFrame && A.micRms !== lastRms;
+    if (!liveSocket || muted || H.hubState !== 'idle' || alive) { lastFrame = A.frames; lastRms = A.micRms; staleSince = now; }
+    else if (now - staleSince > staleArmedMs && A.stream) {
+      A.started = false;
+      if (A.node) A.node.port.onmessage = null;
+      A.stream.getAudioTracks().forEach((t) => t.stop());
+      route();
+    }
+    healTries = 0;
+    if (A.ctx && A.ctx.state !== 'running') A.ctx.resume().catch(() => {});
+  } else if (window.parent !== window && H.trusted && H.room && !muted && A.everArmed && healTries < 6) {
+    healTries++;
+    healArms++; // monotonic: a test (or a technician) can tell a heal-driven re-arm from any other
+    autoArm();
+  }
+  const ws = H.ws;
+  if (ws && (ws.readyState === 2 || ws.readyState === 3)) onClose(ws, 1006); // socket died without onclose
+  if (H.trusted && H.hubState !== 'idle') mirrorState(visualState(performance.now()), true);
+}
+setInterval(selfHeal, 10000);
+window.addEventListener('message', (e) => { if (e.data && e.data.housemate === 'check') selfHeal(); });
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { loop(false); holdEnd(); return; }
