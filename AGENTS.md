@@ -42,7 +42,10 @@ secure-context (see `~/workspace/wall/AGENTS.md`).
 ### Conversation episodes — session idle rotation (`custom@4d7287c`)
 
 Config knob `platforms.housemate.session_idle_minutes` in `~/.hermes/config.yaml`
-(120 today). The first utterance after that much silence makes the adapter
+(30 since 2026-12-13; was 120 - kept dead conversations alive nobody meant to
+resume; voice-path only - web-UI text typing into the session bypasses this).
+Read at adapter init: config edits need a gateway restart. The first utterance
+after that much silence makes the adapter
 synthesize the gateway's own `/new` on the same session key
 (`agent:main:housemate:dm:<room>`), routing through Hermes' reset funnel — zero
 core changes (pattern copied from the plugin's own `/discard`).
