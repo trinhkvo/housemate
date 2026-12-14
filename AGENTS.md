@@ -88,7 +88,8 @@ fights with the autoplay policy; `A.everArmed` keeps a never-held mic on Tap-to-
 `__hm.heal()` exposes `{tries, arms, busy}`, `__hm.setStale(ms)` shortens the window for tests.
 
 Follow-up window after a spoken answer is `platforms.housemate.followup_s` (config,
-default 6 s - raised to 15 for this household; 0-30, gateway restart to apply); the hub
+default 6 s - 15 for this household since 2026-12-13 evening, restart applied same
+night; 0-30, gateway restart to apply); the hub
 opens it (`_open_window` → listener `followup` + state `listening`) and idles it after
 `followup_s + 1` s, so the tile shows LISTENING for exactly the no-wake window.
 
