@@ -390,8 +390,20 @@ async function startAudio() {
   return true;
 }
 
+let lvlAt = 0; // throttle for the wall soundwave level posts
 function onMicFrame(d) {
   A.micRms = d.rms;
+  // Soundwave for the wall tile: while the room is LISTENING, stream a throttled mic level to
+  // the host page - the tile's honest proof it hears the room (flat bars under LISTENING mean
+  // a dead microphone, which is exactly the state selfHeal rebuilds). Runs off the AudioWorklet
+  // port, so it survives the hidden iframe's frozen rAF. Levels only - never audio content.
+  if (window.parent !== window && H.trusted && H.hubState === 'listening') {
+    const lvlNow = performance.now();
+    if (lvlNow - lvlAt > 120) {
+      lvlAt = lvlNow;
+      try { window.parent.postMessage({ housemate: 'level', level: micLevel() }, '*'); } catch (e) {}
+    }
+  }
   const ws = H.ws;
   if (!H.trusted || !H.room || muted || !ws || ws.readyState !== 1) return;
   if (ws.bufferedAmount > 32000) { A.dropped++; return; } // a stalled link: drop, never queue minutes of audio

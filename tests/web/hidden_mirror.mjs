@@ -115,6 +115,21 @@ async function scenario(label, extraArgs) {
     out.heartbeat = beatAfter >= beatBefore + 1;
     await push('idle');
 
+    // soundwave levels: while she is LISTENING (popup closed!), the satellite must stream
+    // throttled mic levels to the wall - the tile's proof it hears the room. Levels must
+    // stop when the window closes (a stale wave on the wall is worse than no wave).
+    await push('listening');
+    const lvlBefore = (await page.evaluate(() => window.__msgs)).filter(m => m.housemate === 'level').length;
+    await page.waitForTimeout(1500);
+    const lvls = (await page.evaluate(() => window.__msgs)).filter(m => m.housemate === 'level');
+    out.levelWhileListening = lvls.length >= lvlBefore + 5; // ~120 ms throttle over 1.5 s
+    out.levelSane = lvls.length > lvlBefore && lvls.slice(lvlBefore)
+      .every(m => typeof m.level === 'number' && m.level >= 0 && m.level <= 1);
+    await push('idle');
+    const lvlAtIdle = (await page.evaluate(() => window.__msgs)).filter(m => m.housemate === 'level').length;
+    await page.waitForTimeout(700);
+    out.levelStops = (await page.evaluate(() => window.__msgs)).filter(m => m.housemate === 'level').length === lvlAtIdle;
+
     // self-heal: a tablet sleep that ended the mic track must re-arm the microphone on its own -
     // the popup never opens, nobody taps. Once the room has HELD the microphone (auto-armed world
     // or recovered by one honest tap), losing it to a sleep must never need a human again. The
@@ -147,8 +162,8 @@ const B = await scenario('B gated autoplay (fresh Chrome)', []);
 console.log('A:', JSON.stringify(A));
 console.log('B:', JSON.stringify(B));
 
-const passA = A.autoArmed && A.rafFrozen && A.mirror && A.wakeChime && A.followupSilent && A.heartbeat && A.rearmed;
-const passB = !B.autoArmed && B.micHandedBack && B.tapRecovered && B.rafFrozen && B.mirror && B.wakeChime && B.followupSilent && B.heartbeat && B.rearmed;
+const passA = A.autoArmed && A.rafFrozen && A.mirror && A.wakeChime && A.followupSilent && A.heartbeat && A.levelWhileListening && A.levelSane && A.levelStops && A.rearmed;
+const passB = !B.autoArmed && B.micHandedBack && B.tapRecovered && B.rafFrozen && B.mirror && B.wakeChime && B.followupSilent && B.heartbeat && B.levelWhileListening && B.levelSane && B.levelStops && B.rearmed;
 console.log(passA && passB ? 'RESULT: PASS (always-on when engaged; graceful fallback + tap recovery when gated)'
   : 'RESULT: FAIL A=' + passA + ' B=' + passB);
 process.exit(passA && passB ? 0 : 1);

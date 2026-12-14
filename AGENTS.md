@@ -93,6 +93,12 @@ night; 0-30, gateway restart to apply); the hub
 opens it (`_open_window` → listener `followup` + state `listening`) and idles it after
 `followup_s + 1` s, so the tile shows LISTENING for exactly the no-wake window.
 
+Soundwave levels (`onMicFrame`): while embedded + trusted + `hubState === 'listening'`,
+the satellite posts `{housemate:'level', level}` to the host page throttled to ~120 ms
+(level = `micLevel()`, the same dB-mapped 0..1 scale the face draws; levels only, never
+audio). It runs off the AudioWorklet port, so it flows with the overlay closed and the
+rAF frozen. No frames = no posts, so the wall can read a dead mic as a missing wave.
+
 
 Auto-arm (`custom@d12d5b5`): embedded (`window.parent !== window`) + mic permission
 already granted → the satellite calls `startAudio()` itself after `paired` (and on

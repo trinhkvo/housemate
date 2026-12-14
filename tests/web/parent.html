@@ -12,6 +12,7 @@
 window.__msgs = [];
 window.addEventListener('message', function (e) {
   var d = e.data;
+  if (d && d.housemate === 'level') { window.__msgs.push({ housemate: 'level', level: d.level }); return; }
   if (d && d.housemate === 'state') {
     window.__msgs.push({ state: d.state, origin: e.origin, t: Date.now() });
     document.getElementById('badge').textContent = d.state;
